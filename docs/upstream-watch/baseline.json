@@ -20,6 +20,33 @@
     "v0.28.50": "投屏面板换成选集那套皮（PlayerActivity castPanel/castScrim）",
     "v0.28.61~v0.28.62": "红果取流 v5：HongguoDirect / HongguoSign551 / HongguoV5，匿名注册 + player/v1（aid 8662 不变）。我方保留后端兜底，并修掉上游 writeBytes 在 Android <13 的 NoSuchMethodError"
   },
+  "ported_commits": [
+    {
+      "range": "v0.28.64",
+      "title": "搜索改走红果 App 接口（HongguoApi.search，v5 头签名）",
+      "shas": ["361811d"]
+    },
+    {
+      "range": "0.30.4~0.30.9",
+      "title": "站点翻页并行拉取、按官方系列归并、形态隔离、credits 补制作方、App 搜索补 4 页",
+      "shas": ["ed6ad24", "facd1d1", "c48cc78", "63e4a7f"]
+    },
+    {
+      "range": "2026-12-07",
+      "title": "三端 suggest 快路径统一：单请求 + 5 分钟内存缓存，失败不降级完整搜索",
+      "shas": ["04579bb"]
+    },
+    {
+      "range": "2026-12-14",
+      "title": "联想换 incent_resource/suggestion?app_id=8662，季号/番外/特别篇探针补全，去合集平铺",
+      "shas": ["082a4b5"]
+    },
+    {
+      "range": "2026-12-18",
+      "title": "未上线剧封面优先取本剧真实封面，分类从同系列兄弟补齐",
+      "shas": ["0016c99", "6467bb4"]
+    }
+  ],
   "skipped": [
     {
       "tag": "v0.28.19",

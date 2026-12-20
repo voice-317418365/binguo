@@ -224,17 +224,39 @@ def local_state() -> dict:
         "snapshot_tag": base_tag,
         "snapshot_commit": base_sha,
         "skipped": conf.get("skipped") or [],
+        "ported": conf.get("ported_commits") or [],
         "our_version": version,
         "ours": ours,
     }
 
 
-def upstream_state(baseline_tag: str) -> dict:
+def ported_prefixes(ported: list) -> list:
+    """已单独搬运的提交 SHA 前缀（baseline.json 的 ported_commits）。"""
+    out = []
+    for item in ported or []:
+        shas = item.get("shas") if isinstance(item, dict) else None
+        if not shas and isinstance(item, str):
+            shas = [item]
+        for sha in shas or []:
+            sha = str(sha).strip().lower()
+            if sha:
+                out.append(sha)
+    return out
+
+
+def upstream_state(baseline_tag: str, ported: list = ()) -> dict:
     head_commit = api_get(f"/repos/{UPSTREAM}/commits?sha=main&per_page=1")[0]
     tags = api_get(f"/repos/{UPSTREAM}/tags?per_page=100")
     tag_names = sorted({t["name"] for t in tags}, key=ver_key)
     latest_tag = tag_names[-1] if tag_names else ""
     full = api_get(f"/repos/{UPSTREAM}/compare/{baseline_tag}...{head_commit['sha']}")
+    # 单独搬过的提交（如搜索批次）从「未合并」里剔掉，避免每天重复报
+    prefixes = ported_prefixes(ported)
+    if prefixes and isinstance(full.get("commits"), list):
+        full["commits"] = [
+            c for c in full["commits"]
+            if not any(str(c.get("sha", "")).lower().startswith(p) for p in prefixes)
+        ]
     releases = api_get(f"/repos/{UPSTREAM}/releases?per_page=10")
     recent_releases = [
         {
@@ -370,6 +392,25 @@ def render_report(loc: dict, up: dict, inc: dict | None, base_tag: str, forced: 
         baseline_section += [
             "",
             "> 这些不是「漏合并」，是有意跳过。策略变了请改 `baseline.json` 再重新评估。",
+            "",
+        ]
+    ported = loc.get("ported") or []
+    if ported:
+        baseline_section += [
+            "### 已单独搬运的提交（不计入未合并）",
+            "",
+            "| 范围 | 内容 | 提交 |",
+            "| --- | --- | --- |",
+        ]
+        for item in ported:
+            if isinstance(item, dict):
+                shas = "、".join(f"`{s}`" for s in (item.get("shas") or []))
+                baseline_section.append(
+                    f"| `{cell(item.get('range'))}` | {cell(item.get('title'))} | {shas} |"
+                )
+        baseline_section += [
+            "",
+            "> 这些提交已单独搬入，只从提交清单剔除；相关文件变动仍在下方文件清单里，按需对照。",
             "",
         ]
 
@@ -535,7 +576,7 @@ def main() -> int:
     try:
         loc = local_state()
         baseline = args.since or loc["baseline_tag"]
-        up = upstream_state(baseline)
+        up = upstream_state(baseline, loc.get("ported") or [])
     except Exception as exc:  # noqa: BLE001
         emit({"status": "error", "error": str(exc)}, args.json)
         return 2
