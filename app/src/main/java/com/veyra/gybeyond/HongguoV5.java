@@ -521,6 +521,13 @@ final class HongguoV5 {
             return bytes(tag, value.getBytes(StandardCharsets.UTF_8));
         }
 
+        /** fixed32：设备信封里 f16..f21 这六项在官方客户端是 float 0，用 wire type 5。 */
+        Proto f32(int tag, float value) {
+            out.push(varint(((long) tag << 3) | 5));
+            out.push(le32(Float.floatToRawIntBits(value)));
+            return this;
+        }
+
         Proto bytes(int tag, byte[] value) {
             if (value == null || value.length == 0) return this;
             out.push(varint(((long) tag << 3) | 2));
@@ -707,6 +714,224 @@ final class HongguoV5 {
             sb.append(encode(entry.getKey())).append('=').append(encode(entry.getValue()));
         }
         return sb.toString();
+    }
+
+    /* ---------------- 通用接口签名（搜索 / 制作方 / 详情 / 评论） ----------------
+       上游 main 当前（v0.31.271）的 sign() 实现：非播放接口要全套头
+       （argus / ladon / gorgon / medusa / helios），medusa 用的设备信封是
+       2026-11-25 站方收紧校验后的 36 字段版本。这里按「真机布局」原样搬入，
+       与播放链路（signPlayback / 旧 medusa）完全隔离，互不影响。 */
+
+    static final String APP_UA =
+            "com.phoenix.read/72232 (Linux; U; Android 16; zh_CN; 25053RT47C; Build/BP2A.250605.031.A3)";
+
+    /** 官方客户端基线设备参数（7.1.3.32）；搜索等接口在此基础上改写版本号。 */
+    static final LinkedHashMap<String, String> DEVICE = new LinkedHashMap<>();
+    static {
+        DEVICE.put("iid", "1905892595382586");
+        DEVICE.put("device_id", "1905892595378490");
+        DEVICE.put("ac", "wifi");
+        DEVICE.put("channel", "update_64");
+        DEVICE.put("aid", "8662");
+        DEVICE.put("app_name", "novelread");
+        DEVICE.put("version_code", "71332");
+        DEVICE.put("version_name", "7.1.3.32");
+        DEVICE.put("device_platform", "android");
+        DEVICE.put("os", "android");
+        DEVICE.put("ssmix", "a");
+        DEVICE.put("device_type", "25053RT47C");
+        DEVICE.put("device_brand", "Redmi");
+        DEVICE.put("language", "zh");
+        DEVICE.put("os_api", "36");
+        DEVICE.put("os_version", "16");
+        DEVICE.put("manifest_version_code", "71332");
+        DEVICE.put("resolution", "1280*2772");
+        DEVICE.put("dpi", "520");
+        DEVICE.put("update_version_code", "71332");
+        DEVICE.put("host_abi", "arm64-v8a");
+        DEVICE.put("dragon_device_type", "phone");
+        DEVICE.put("pv_player", "71332");
+        DEVICE.put("compliance_status", "0");
+        DEVICE.put("need_personal_recommend", "1");
+        DEVICE.put("player_so_load", "1");
+        DEVICE.put("is_android_pad_screen", "0");
+    }
+
+    private static final byte[] VEYRA_FLAGS = hex("4480000000000000");
+    private static final String VEYRA_JSON = "{\"cmr\":16777216,\"cmr2\":16777216,\"un_h\":11,"
+            + "\"vpn\":0,\"kd\":0,\"dyn\":\"\",\"do\":1,\"tk\":true}";
+
+    /** x-gorgon：RC4 变体，对 query 与 body 摘要做混淆（非播放接口校验这一项）。 */
+    static String gorgon(String query, byte[] body, int ts, int random) {
+        byte[] queryDigest = md5(query.getBytes(StandardCharsets.UTF_8));
+        byte[] bodyDigest = body == null ? new byte[16] : md5(body);
+        byte[] input = new byte[20];
+        System.arraycopy(queryDigest, 0, input, 0, 4);
+        System.arraycopy(bodyDigest, 0, input, 4, 4);
+        System.arraycopy(le32(67503104), 0, input, 12, 4);
+        System.arraycopy(be32(ts), 0, input, 16, 4);
+        int[] key = {0x4a, 0x40, 0x16, (random >> 8) & 255, 0x47, 0x6c, 1, random & 255};
+        int[] state = new int[256];
+        for (int i = 0; i < 256; i++) state[i] = i;
+        int j = 0;
+        for (int i = 0; i < 256; i++) {
+            j = (j + state[i] + key[i % 8]) & 255;
+            int swap = state[i];
+            state[i] = state[j];
+            state[j] = swap;
+        }
+        j = 0;
+        byte[] out = new byte[input.length];
+        for (int n = 0; n < input.length; n++) {
+            int i = n + 1;
+            j = (j + state[i]) & 255;
+            int y = state[j & 255];
+            state[i] = y;
+            out[n] = (byte) ((input[n] & 255) ^ state[(y + y) & 255]);
+        }
+        for (int i = 0; i < out.length; i++) {
+            int value = (((out[i] & 255) >> 4) | ((out[i] & 255) << 4)) & 255;
+            int next = out[i + 1 < out.length ? i + 1 : 0] & 255;
+            int reversed = Integer.reverse((next ^ value) & 255) >>> 24;
+            out[i] = (byte) (~(reversed ^ 20));
+        }
+        return "8404" + hexText(new byte[]{(byte) random, (byte) (random >> 8), 0x40, 1})
+                + hexText(out);
+    }
+
+    /**
+     * 非播放接口签名：query 里带 ts 与 _rticket，头带全套（argus / ladon / gorgon /
+     * medusa / helios）。搜索、相关作品、制作方资料、评论都走这一套。
+     */
+    static Signed sign(String base, LinkedHashMap<String, String> values, byte[] body, long now) {
+        int ts = (int) (now / 1000);
+        for (int offset = 0; offset <= 127; offset++) {
+            long ticket = now + offset;
+            LinkedHashMap<String, String> all = new LinkedHashMap<>(values);
+            all.put("ts", String.valueOf(ts));
+            all.put("_rticket", String.valueOf(ticket));
+            String query = encodeQuery(all);
+            if (branch(query, body, ts) != 0) continue;
+            String url = base + "?" + query;
+            LinkedHashMap<String, String> headers = new LinkedHashMap<>();
+            headers.put("User-Agent", APP_UA);
+            headers.put("Accept", "application/json; charset=utf-8,application/x-protobuf");
+            headers.put("x-ss-req-ticket", String.valueOf(ticket));
+            headers.put("x-tt-request-tag", "t=0;n=0");
+            headers.put("passport-sdk-version", "50561");
+            headers.put("sdk-version", "2");
+            headers.put("x-xs-from-web", "0");
+            headers.put("x-khronos", String.valueOf(ts));
+            headers.put("x-ladon", base64(be32(ts)));
+            headers.put("x-argus", base64(le32(ts)));
+            headers.put("x-gorgon", gorgon(query, body, ts, RANDOM.nextInt() & 0xFFFF));
+            headers.put("x-helios", helios(ts));
+            headers.put("x-medusa", medusaApp(url, body, ts, DEVICE));
+            headers.put("x-tt-dt", "");
+            if (body != null) {
+                headers.put("Content-Type", "application/json; charset=UTF-8");
+                headers.put("x-vc-bdturing-sdk-version", "3.7.2.cn");
+                headers.put("x-ss-stub", hexText(md5(body)).toUpperCase());
+            }
+            return new Signed(url, headers);
+        }
+        throw new IllegalStateException("无法生成接口签名");
+    }
+
+    static String base64(byte[] data) {
+        return Base64.getEncoder().encodeToString(data);
+    }
+
+    /** 非播放接口的 medusa：真机布局（上游 v0.31.271 的 LAYOUT_VEYRA 分支原样）。 */
+    private static String medusaApp(String url, byte[] body, int ts, Map<String, String> identity) {
+        int nonce = RANDOM.nextInt();
+        int randField = RANDOM.nextInt();
+        int packedRand = RANDOM.nextInt();
+        String processNonce = PROCESS_NONCE;
+        long processStarted = PROCESS_STARTED;
+
+        String query = url.substring(url.indexOf('?') + 1);
+        byte[] queryHash = sm3(query.getBytes(StandardCharsets.UTF_8));
+        byte[] bodyHash = body == null ? new byte[16] : md5(body);
+        byte[] digest = hashF13(queryHash, bodyHash, ts);
+
+        String version = identity.get("version_name");
+        String deviceId = identity.get("device_id");
+        String deviceType = identity.get("device_type");
+        String osVersion = identity.get("os_version");
+        String channel = identity.get("channel");
+        String brand = identity.get("device_brand");
+        if (brand == null || brand.isEmpty()) brand = "HONOR";
+        /* 进程令牌 25 字符：A + 24 字符 base64url 进程 nonce（官方 v04.10.03 的 f5 / f16）。 */
+        String deviceToken = "A" + processNonce;
+        int envLaunch = 100 + RANDOM.nextInt(21);
+        int envPid = 10001 + RANDOM.nextInt(2000);
+
+        /* 设备信封按官方客户端 v04.10.03 补到字段 38（36 个字段）。
+           2026-11-25 站方收紧校验后，只带十几个字段的设备子消息会回 200 + 0 字节。 */
+        byte[] deviceInfo = new Proto()
+                .sint(1, 1).sint(2, 2).text(3, "8662").text(4, deviceId)
+                .text(5, deviceToken).text(6, "!noperm!")
+                .sint(7, -888888).sint(8, -888888).sint(9, 3).sint(10, -888888)
+                .text(11, "!notset!").text(12, "Asia/Shanghai,8").text(13, "zh_CN").sint(14, 4)
+                .f32(16, 0f).f32(17, 0f).f32(18, 0f).f32(19, 0f).f32(20, 0f).f32(21, 0f)
+                .text(22, osVersion).sint(23, 41).sint(24, 36)
+                .sint(25, processStarted).sint(26, processStarted).sint(27, processStarted)
+                .sint(28, System.currentTimeMillis())
+                .sint(29, -1)
+                .text(30, deviceType).text(31, brand).text(32, deviceType).text(33, deviceType)
+                .text(34, brand).text(35, brand).text(36, brand).sint(38, 31)
+                .done();
+
+        byte[] env = new Proto()
+                .sint(1, envLaunch).sint(2, 247235599).sint(3, 247235596).sint(5, 7)
+                .text(6, "v04.10.03.04-bugfix").sint(7, envPid).text(8, channel)
+                .bytes(12, deviceInfo)
+                .bytes(13, new Proto().sint(1, ts).sint(2, -2).sint(4, 200).done())
+                .text(14, version)
+                .done();
+
+        byte[] counters = new Proto().sint(1, 305).sint(2, 4).sint(3, 694367).sint(5, 1621072674L).done();
+
+        byte[] message = new Proto()
+                .bytes(1, MAGIC).sint(2, 5).sint(3, randField & 0xFFFFFFFFL)
+                .text(4, "8662").text(5, deviceId).text(6, LICENSE)
+                .text(7, version)
+                .text(8, "v04.10.03-ml-android").sint(9, 0x040a0300L)
+                .bytes(10, VEYRA_FLAGS).sint(12, ts).bytes(13, digest)
+                .bytes(14, slice(queryHash, 0, 6))
+                .bytes(15, counters)
+                .text(16, deviceToken)
+                .sint(17, ts).text(20, "none").sint(21, 312)
+                .bytes(23, env)
+                .text(24, VEYRA_JSON)
+                .done();
+
+        byte[] keyHash = sm3(concat(concat(SIGN_KEY, le32(nonce)), SIGN_KEY));
+        int high = (nonce >>> 16) & 255;
+        int mixed = ((high << 11) | (nonce >>> 24)) ^ (high >>> 5) ^ high;
+        byte[] seed = le32(~mixed);
+
+        byte[] transformed = reverse(concat(VEYRA_FLAGS, xmxor(message, keyHash)));
+        for (int i = 0; i < transformed.length; i++) transformed[i] ^= seed[(~i) & 3];
+
+        int check = 0x18000001 | ((queryHash[0] & 63) << 14) | ((digest[0] & 63) << 8);
+        byte[] packed = concat(
+                concat(concat(new byte[]{(byte) 0xca}, le32(packedRand)), le32(check)),
+                concat(transformed, new byte[]{(byte) (nonce >>> 16), (byte) (nonce >>> 24)}));
+
+        byte[] cipherKey = md5(slice(SIGN_KEY, 0, 16));
+        byte[] cipherIv = md5(slice(SIGN_KEY, 16, 32));
+        byte[] encrypted = new Cipher(cipherKey, ts).encrypt(packed, cipherIv);
+
+        byte[] prefix = concat(le32(5), MAGIC);
+        byte[] tsBytes = le32(ts);
+        for (int i = 0; i < prefix.length; i++) prefix[i] ^= tsBytes[i & 3];
+
+        byte[] out = concat(
+                concat(prefix, new byte[]{(byte) nonce, (byte) (nonce >>> 8), 0, 1}),
+                encrypted);
+        return Base64.getEncoder().encodeToString(out);
     }
 
     /**

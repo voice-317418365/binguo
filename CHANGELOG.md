@@ -2,6 +2,30 @@
 
 版本号沿用自建线 `0.28.14xx`（versionCode `414xx`），与上游 `v0.28.x` 区分开。APK 与 `dist/latest.json` 属于发布产物，`dist/` 已加入 `.gitignore`，变更记录以本文件为准。
 
+## 0.28.1443（2026-12-20）
+
+修「搜索功能无法使用」，并把上游 11~12 月陆续做的搜索增强整批搬过来（对齐到上游 v0.31.271 的搜索链路）。
+
+### 根因
+
+红果官网搜索接口 `hongguoduanju.com/api/search/result` 被站方整体 **444**（Access Denied），换 UA / Referer / 参数都无效；旧联想接口 `/api/search/suggestion` 也返回 200 空体。旧代码只有这一条路，接口一挂整次搜索直接失败。
+
+### 修复与改动
+
+- **联想换到活通道**：`incent_resource/suggestion?app_id=8662&query=...&count=50`，只收 `word_type=short_play_name`；旧站点搜索降为补充通道，挂掉只记 `W Veyra: 站点搜索失败`，不再拖垮整次搜索。
+- **输入联想走真正的快路径**：新增单请求 `suggest()` + 5 分钟内存缓存（`LinkedHashMap` 上限 200 条），前端只等 6 秒；失败返回空结果，不降级成完整搜索；联想结果不再写入正式搜索缓存。
+- **搬入红果 App 搜索**（`HongguoApi.java`，新增）：`reading/bookapi/search/tab/v`，`tab_type=11`，每页 20 条，过滤待上线与标题不含关键词的条目；`credits()` 每批 20 个补制作方，`coverOf/normalizeCover` 统一封面并处理 HEIC。
+- **`HongguoV5` 补非播放签名**：新增 `sign`/`gorgon`/`medusaApp`、`Proto.f32` 等 225 行；**播放签名 `medusa/signPlayback` 一行未动**，两条链路完全隔离。
+- **`HongguoSearch` 对齐上游 v0.31.271**：站点先取第 1 页再并行拉剩余页（上限 10 页）；App 搜索最多补 4 页；联想穷举外推季号 / 番外 / 特别篇探针（最多 8 轮）；`mergeSearchItem` 按 id 合并只补空字段；封面优先取本剧真实封面；分类从同系列补齐。
+- `HongguoDirect.Device` 改包内可见，App 搜索复用同一设备身份；`BuildConfig.LEGACY` 无对应构建字段，固定按手机/TV 默认档。
+
+### 验证（MuMu Android 12）
+
+- 搜「春山不眠」→ **1 部作品 / 全 70 集**，封面正常（集数格式「全 70 集」来自 App 接口）。
+- 输入「春」→ 联想下拉 5 条带封面；提交后 **87 部作品**（仅联想穷举为 83 部，App 搜索通道补出额外结果）。
+- 点开第一条「燃春续昼 第一季 / 共 151 集」详情、封面、简介、选集正常。
+- logcat 仅预期内 `站点搜索失败`（444），无「App 搜索失败 / 联想补全失败」，说明 v5 全套请求头签名被服务端放行。
+
 ## 0.28.1442（2026-11-27）
 
 修「部分剧集仍报分集数据异常」的最后一环：**内置后端地址**。

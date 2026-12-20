@@ -157,6 +157,8 @@ final class HongguoRepository {
     JSONObject search(String keyword) throws Exception {
         return search.search(keyword);
     }
+    /** 输入框实时联想走单请求快路径（带 5 分钟缓存），别用完整搜索（前端只等 6 秒）。 */
+    JSONObject suggest(String keyword) throws Exception { return search.searchSuggest(keyword); }
     JSONObject searchSequels(String keyword) throws Exception { return search.search(keyword, true); }
     JSONObject detail(String id) throws Exception {
         Detail detail = loadDetail(id);

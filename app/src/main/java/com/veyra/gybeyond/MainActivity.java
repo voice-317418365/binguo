@@ -1776,8 +1776,10 @@ public final class MainActivity extends Activity {
             }
             case "search": {
                 String term = args.optString("query").trim();
-                JSONObject result = repository.search(term, args.optBoolean("suggest"));
-                store.saveCache("search:" + term, result);
+                boolean suggest = args.optBoolean("suggest");
+                JSONObject result = repository.search(term, suggest);
+                // 联想是单请求快路径、只有 8 条，别写进 search: 缓存把正式结果挤掉
+                if (!suggest) store.saveCache("search:" + term, result);
                 return result;
             }
             case "detail": {
